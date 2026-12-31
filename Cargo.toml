@@ -1,0 +1,22 @@
+[package]
+name = "audiogate"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+authors = ["Barkın Aslan"]
+license = "MIT"
+description = "Headless WAV/FLAC/OGG audio asset linter and loop integrity CLI for game CI pipelines"
+repository = "https://github.com/barkns/audiogate"
+homepage = "https://github.com/barkns/audiogate"
+readme = "README.md"
+keywords = ["audio", "wav", "flac", "ogg", "linter"]
+categories = ["command-line-utilities", "multimedia::audio", "development-tools"]
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
