@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run test suite
+        run: cargo test --all-targets
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Run CLI smoke test on generated audio assets
+        shell: python
+        run: |
+          import json
+          import math
+          import os
+          import struct
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          exe = "audiogate.exe" if os.name == "nt" else "audiogate"
+          binary = Path("target/release") / exe
+
+          def make_wav(samples, sr=44100):
+              ch = len(samples)
+              frames = len(samples[0])
+              align = ch * 2
+              pcm = bytearray(frames * align)
+              pos = 0
+              for f in range(frames):
+                  for c in range(ch):
+                      s = max(-32768, min(32767, int(round(max(-1.0, min(1.0, samples[c][f])) * 32768.0))))
+                      struct.pack_into("<h", pcm, pos, s)
+                      pos += 2
+              fmt = struct.pack("<HHIIHH", 1, ch, sr, sr * align, align, 16)
+              body = b"fmt " + struct.pack("<I", len(fmt)) + fmt + b"data" + struct.pack("<I", len(pcm)) + bytes(pcm)
+              return struct.pack("<4sI4s", b"RIFF", 4 + len(body), b"WAVE") + body
+
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              clean = root / "music" / "ok.wav"
+              clean.parent.mkdir()
+              wave = [[0.4 * math.sin(2 * math.pi * 220 * i / 44100) for i in range(2205)]]
+              clean.write_bytes(make_wav(wave))
+
+              bad = root / "sfx" / "bad_3d_loop.wav"
+              bad.parent.mkdir()
+              clipped = [[1.4 * math.sin(2 * math.pi * 441 * i / 44100) for i in range(1025)] for _ in range(2)]
+              bad.write_bytes(make_wav(clipped))
+
+              r0 = subprocess.run([str(binary), str(clean)], capture_output=True, text=True)
+              assert r0.returncode == 0, r0.stderr
+
+              r1 = subprocess.run([str(binary), str(bad), "--format", "sarif"], capture_output=True, text=True)
+              assert r1.returncode == 1, r1.stderr
+              sarif = json.loads(r1.stdout)
+              assert sarif["version"] == "2.1.0"
+              ids = {res["ruleId"] for res in sarif["runs"][0]["results"]}
+              assert {"AG103", "AG201", "AG204"}.issubset(ids)
